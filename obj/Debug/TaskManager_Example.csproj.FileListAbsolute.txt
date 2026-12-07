@@ -14,3 +14,11 @@ D:\TaskManager_Example\obj\Debug\TaskManager_Example.csproj.GenerateResource.cac
 D:\TaskManager_Example\obj\Debug\TaskManager_Example.csproj.CoreCompileInputs.cache
 D:\TaskManager_Example\obj\Debug\TaskManager_Example.exe
 D:\TaskManager_Example\obj\Debug\TaskManager_Example.pdb
+A:\ШКИЛА\TaskManager_Example (2)\TaskManager_Example\bin\Debug\TaskManager_Example.exe
+A:\ШКИЛА\TaskManager_Example (2)\TaskManager_Example\bin\Debug\TaskManager_Example.pdb
+A:\ШКИЛА\TaskManager_Example (2)\TaskManager_Example\obj\Debug\TaskManager_Example.csproj.AssemblyReference.cache
+A:\ШКИЛА\TaskManager_Example (2)\TaskManager_Example\obj\Debug\TaskManager_Example.Form1.resources
+A:\ШКИЛА\TaskManager_Example (2)\TaskManager_Example\obj\Debug\TaskManager_Example.csproj.GenerateResource.cache
+A:\ШКИЛА\TaskManager_Example (2)\TaskManager_Example\obj\Debug\TaskManager_Example.csproj.CoreCompileInputs.cache
+A:\ШКИЛА\TaskManager_Example (2)\TaskManager_Example\obj\Debug\TaskManager_Example.exe
+A:\ШКИЛА\TaskManager_Example (2)\TaskManager_Example\obj\Debug\TaskManager_Example.pdb

@@ -1,141 +1,295 @@
+
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Runtime.Remoting.Channels;
-using System.Threading;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace TaskManager_Example
 {
+    // =========================================================================
+    // [Лекция 2 — SRP и DIP]:
+    // Форма отвечает только за взаимодействие с пользователем (UI), делегируя
+    // хранение, фильтрацию, валидацию прав, логирование и отчёты абстракциям.
+    // =========================================================================
     public partial class Form1 : Form
     {
-
-        //delegate bool TaskFilter(TaskItem task);
-
-        //delegate void Notify(string message);
-        //private Action<string> notify;
-     
-        private List<TaskItem> allTasks = new List<TaskItem>();
-
-        public TaskManger manager = new TaskManger();
+        // [Лекция 2 — Композиция и DIP]: зависимости описаны через интерфейсы
+        private readonly ITaskRepository _repository;
+        private readonly ILogger _logger;
+        private readonly TaskEventNotifier _notifier;
+        private readonly TaskViewProcessor _viewProcessor;
+        private readonly TaskStatisticsCalculator _statsCalculator;
+        private readonly ITaskRequestHandler _requestChain;
+        private readonly TaskDirector _taskDirector;
 
         public Form1()
         {
             InitializeComponent();
 
-            comboBoxFilter.Items.AddRange(new string[]
+            // [Лекция 5 — Adapter]: подключаем внешний LegacyAuditSystem через адаптер ILogger
+            LegacyAuditSystem legacyAudit = new LegacyAuditSystem(line => LB_Log.Items.Add(line));
+            _logger = new AuditLoggerAdapter(legacyAudit);
+
+            // [Лекция 5 — Proxy]: оборачиваем реальный репозиторий в защитный прокси
+            InMemoryTaskRepository realRepository = new InMemoryTaskRepository();
+            _repository = new ProtectedTaskRepositoryProxy(realRepository, _logger);
+
+            // [Лекция 2 — SRP]: отдельные сервисы уведомлений и статистики
+            _notifier = new TaskEventNotifier();
+            _statsCalculator = new TaskStatisticsCalculator();
+
+            // [Лекция 3 — Builder]: сборщик и директор задач
+            _taskDirector = new TaskDirector(new DetailedTaskBuilder());
+
+            // [Лекция 4 — Strategy]: контекст с начальными стратегиями фильтрации и сортировки
+            _viewProcessor = new TaskViewProcessor(
+                new AllTasksFilterStrategy(),
+                new StatusAndPrioritySortStrategy());
+
+            // [Лекция 4 — Chain of Responsibility]: собираем цепочку обработчиков запросов
+            ITaskRequestHandler addHandler = new AddTaskRequestHandler(_repository, _notifier);
+            ITaskRequestHandler toggleHandler = new ToggleDoneRequestHandler(_notifier);
+            ITaskRequestHandler deleteHandler = new DeleteTaskRequestHandler(_repository, _notifier);
+            addHandler.SetNextHandler(toggleHandler).SetNextHandler(deleteHandler);
+            _requestChain = addHandler;
+
+            // Подписка на события изменения задач
+            _notifier.TaskChanged += LogTask;
+            _notifier.TaskChanged += LogStatus;
+            _notifier.TaskChanged += UpdStats;
+
+            // Заполнение выпадающих списков UI
+            comboBoxFilter.Items.AddRange(new object[]
             {
-                "Все задачи",        // индекс 0
-                "Выполненные",       // индекс 1
-                "Невыполненные",      // индекс 2
-                "Высокий приоритет",//3
-                "невыполненные с приоритетом выше 3, отсортированные по дате создания"//4
+                "Все задачи",
+                "Выполненные",
+                "Невыполненные",
+                "Высокий приоритет (>= 4)",
+                "Невыполненные с приоритетом >= 3"
             });
             comboBoxFilter.SelectedIndex = 0;
 
-            //notify += LogTask;
-            //notify += LogStatus;
+            comboBoxTaskType.Items.AddRange(new object[]
+            {
+                "Обычная",
+                "Срочная",
+                "Повторяющаяся"
+            });
+            comboBoxTaskType.SelectedIndex = 0;
 
-            manager.TaskChanged += LogTask;
-            manager.TaskChanged += LogStatus;
-            manager.TaskChanged += UpdStats; 
+            comboBoxSort.Items.AddRange(new object[]
+            {
+                "Статус и приоритет",
+                "По дате создания",
+                "По названию (А–Я)"
+            });
+            comboBoxSort.SelectedIndex = 0;
 
+            comboBoxTheme.Items.AddRange(new object[]
+            {
+                "Светлая тема",
+                "Тёмная тема"
+            });
+            comboBoxTheme.SelectedIndex = 0;
+
+            comboBoxReportFormat.Items.AddRange(new object[]
+            {
+                "Краткий отчёт",
+                "Подробный отчёт"
+            });
+            comboBoxReportFormat.SelectedIndex = 0;
+
+            comboBoxReportDevice.Items.AddRange(new object[]
+            {
+                "В окно (MessageBox)",
+                "В лог (LB_Log)"
+            });
+            comboBoxReportDevice.SelectedIndex = 0;
+
+            // Синхронизация флага администратора в Singleton AppConfig
+            AppConfig.GetInstance().IsAdminMode = chbx_AdminMode.Checked;
         }
 
-        private bool FilterAll(TaskItem t) => true;       // все
-        private bool FilterDone(TaskItem t) => t.IsDone;  // выполненные
-        private bool FilterNotDone(TaskItem t) => !t.IsDone; // невыполненные
-        private bool FilterHighPriority(TaskItem t) => t.Priority >= 4;
+        // Логирование через интерфейс ILogger (фактически работает Adapter -> LegacyAuditSystem)
+        public void LogTask(object sender, TaskEventArgs e)
+        {
+            _logger.Log($"{e.Action}: #{e.Task.Id} {e.Task.GetTaskBadge()} «{e.Task.Name}» (Приоритет: {e.Task.Priority})");
+        }
 
-        private bool Filter3PriorityNotDone(TaskItem t) => t.Priority >= 3 && !t.IsDone;
+        public void LogStatus(object sender, TaskEventArgs e)
+        {
+            lbl_Status.Text = $"{e.Action}: {e.Task.Name} | Приоритет: {e.Task.Priority}";
+        }
 
-
-        //public void LogTask(TaskItem task,string action) => LB_Log.Items.Add($"[{DateTime.Now.ToString("HH:mm:ss")}] " + action +" " + task.ToString() + " Приоритет: " + task.Priority.ToString() );
-        //public void LogStatus(TaskItem task, string action) => lbl_Status.Text = action + " " + task.ToString() + " Приоритет: " + task.Priority.ToString();
-        public void LogTask(object sender, TaskEventArgs e) => LB_Log.Items.Add(
-                    $"[{DateTime.Now.ToString("HH:mm:ss")}] " + e.action + ": " + e.task.Name + 
-                    " Приоритет: " + e.task.Priority);
-        public void LogStatus(object sender, TaskEventArgs e) => lbl_Status.Text = e.action + " " + e.task.Name + 
-                    " Приоритет: " + e.task.Priority.ToString();
         private void UpdStats(object sender, TaskEventArgs e)
         {
-            int c = allTasks.Count(t => t.IsDone);
-            double avgPriority = 0;
-            if (allTasks.Count() > 0)
-            {
-                 avgPriority = allTasks.Average(t => t.Priority);
-            }
-            double donePercent = allTasks.Count() > 0
-            ? allTasks.Count(t => t.IsDone) * 100.0
-            / allTasks.Count() : 0;
-
-            int[] p = new int[5];
-
-            for (int i = 0; i < 5; i++) {
-                p[i] = allTasks.Count(t => t.Priority == i+1);
-            }
-
-            lbl_Stats.Text = $"Всего задач:{allTasks.Count()} Выполнено: {c} Осталось выолнить {allTasks.Count() - c}" +
-                $"  Процент выполнения: {Math.Round(donePercent, 2)} Средний приоритет: {Math.Round(avgPriority, 2)}" +
-                $"\n Количесво каждого приритета: 1 - {p[0]}  2 - {p[1]}  3 - {p[2]}  4 - {p[3]}  5 - {p[4]}  ";
+            // [Лекция 2 — ISP]: передаём _repository как ITaskReader (только чтение)
+            lbl_Stats.Text = _statsCalculator.BuildStatsText(_repository);
         }
 
-        private Func<TaskItem,bool> GetCurrentFilter()
+        // [Лекция 4 — Strategy]: подбираем конкретную стратегию фильтрации
+        private ITaskFilterStrategy GetSelectedFilterStrategy()
         {
             switch (comboBoxFilter.SelectedIndex)
             {
-                case 1: return FilterDone;
-                case 2: return FilterNotDone;
-                case 3: return FilterHighPriority;
-                case 4: return Filter3PriorityNotDone;
-                default: return FilterAll;
+                case 1: return new DoneTasksFilterStrategy();
+                case 2: return new NotDoneTasksFilterStrategy();
+                case 3: return new HighPriorityFilterStrategy();
+                case 4: return new Priority3NotDoneFilterStrategy();
+                default: return new AllTasksFilterStrategy();
+            }
+        }
+
+        // [Лекция 4 — Strategy]: подбираем конкретную стратегию сортировки
+        private ITaskSortStrategy GetSelectedSortStrategy()
+        {
+            switch (comboBoxSort.SelectedIndex)
+            {
+                case 1: return new CreatedDateSortStrategy();
+                case 2: return new NameSortStrategy();
+                default: return new StatusAndPrioritySortStrategy();
+            }
+        }
+
+        // [Лекция 3 — Factory Method]: выбираем конкретную фабрику по типу задачи
+        private TaskCreator GetSelectedTaskCreator()
+        {
+            switch (comboBoxTaskType.SelectedIndex)
+            {
+                case 1: return new UrgentTaskCreator();
+                case 2: return new RecurringTaskCreator();
+                default: return new SimpleTaskCreator();
             }
         }
 
         private void ApplyFilter()
         {
-            Func<TaskItem,bool> filter = GetCurrentFilter();
-            listBoxTasks.Items.Clear();
+            if (_viewProcessor == null || _repository == null)
+                return;
 
-            if (filter == Filter3PriorityNotDone)
+            _viewProcessor.SetFilterStrategy(GetSelectedFilterStrategy());
+            _viewProcessor.SetSortStrategy(GetSelectedSortStrategy());
+
+            // [Лекция 4 — Strategy + Iterator]: внутри Process используется ITaskIterator
+            List<TaskItem> visibleTasks = _viewProcessor.Process(_repository);
+
+            listBoxTasks.Items.Clear();
+            foreach (TaskItem task in visibleTasks)
             {
-                allTasks = allTasks.OrderBy(t => t.CreatedAt).ThenByDescending(t => t.Priority).ToList();
+                listBoxTasks.Items.Add(task);
             }
-            else
+        }
+
+        // [Лекция 3 — Abstract Factory]: применяем согласованное семейство продуктов темы
+        private void ApplyTheme(IUiThemeFactory themeFactory)
+        {
+            IThemePalette palette = themeFactory.CreatePalette();
+            ITaskStatusStyle statusStyle = themeFactory.CreateStatusStyle();
+
+            TaskItem.CurrentStatusStyle = statusStyle;
+            this.BackColor = palette.FormBackColor;
+            this.ForeColor = palette.TextColor;
+
+            foreach (Control ctrl in this.Controls)
             {
-                allTasks = allTasks.OrderBy(t => t.IsDone).ThenByDescending(t => t.Priority).ToList();
-            }
-                for (int i = 0; i < allTasks.Count; i++)
+                if (ctrl is ListBox || ctrl is TextBox || ctrl is ComboBox || ctrl is NumericUpDown)
                 {
-                    if (filter(allTasks[i]))
-                    {
-                        listBoxTasks.Items.Add(allTasks[i]);
-                    }
+                    ctrl.BackColor = palette.ControlBackColor;
+                    ctrl.ForeColor = palette.TextColor;
                 }
-            //UpdStats();
+                else if (ctrl is Button)
+                {
+                    ctrl.BackColor = palette.ButtonBackColor;
+                    ctrl.ForeColor = palette.TextColor;
+                }
+                else
+                {
+                    ctrl.ForeColor = palette.TextColor;
+                }
+            }
+
+            ApplyFilter();
         }
 
         private void buttonAdd_Click(object sender, EventArgs e)
         {
             if (string.IsNullOrWhiteSpace(textBoxName.Text))
             {
-                MessageBox.Show("Введите название задачи!",
-                    "Ошибка", MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning);
+                MessageBox.Show("Введите название задачи!", "Ошибка",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
-            TaskItem task = new TaskItem(
+            // [Лекция 3 — Factory Method + Builder + Singleton]:
+            // Фабричный метод выбирает класс задачи, Builder собирает метаданные, Singleton выдаёт ID.
+            TaskCreator creator = GetSelectedTaskCreator();
+            bool isUrgent = comboBoxTaskType.SelectedIndex == 1;
+            TaskItem task = _taskDirector.ConstructTask(
+                creator,
                 textBoxName.Text,
-                (int)numericPriority.Value);
+                (int)numericPriority.Value,
+                isUrgent);
 
-            allTasks.Add(task);
+            // [Лекция 4 — Chain of Responsibility]: отправляем запрос на добавление в цепочку
+            TaskRequest request = new TaskRequest(TaskRequestType.Add, task);
+            _requestChain.HandleRequest(request);
+
             textBoxName.Clear();
             ApplyFilter();
-            manager.Send(task, "Добавлена");
-            //notify($"Добавлена задача: {task.Name} (приоритет {task.Priority})");
+        }
 
+        private void btn_Done_Click(object sender, EventArgs e)
+        {
+            TaskItem task = listBoxTasks.SelectedItem as TaskItem;
+            if (task == null)
+            {
+                MessageBox.Show("Выберите задачу", "Ошибка",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            // [Лекция 4 — Chain of Responsibility]: запрос пройдёт AddHandler и попадёт в ToggleDoneHandler
+            TaskRequest request = new TaskRequest(TaskRequestType.ToggleDone, task);
+            _requestChain.HandleRequest(request);
+
+            ApplyFilter();
+        }
+
+        private void btn_Delete_Click(object sender, EventArgs e)
+        {
+            TaskItem task = listBoxTasks.SelectedItem as TaskItem;
+            if (task == null)
+            {
+                MessageBox.Show("Выберите задачу", "Ошибка",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            // [Лекция 4 — Chain of Responsibility] + [Лекция 5 — Proxy]:
+            // DeleteTaskRequestHandler вызывает _repository.Remove(), который проверяется прокси.
+            TaskRequest request = new TaskRequest(TaskRequestType.Delete, task);
+            _requestChain.HandleRequest(request);
+
+            if (!request.Success)
+            {
+                MessageBox.Show(request.ResultMessage, "Доступ ограничен (Proxy)",
+                    MessageBoxButtons.OK, MessageBoxIcon.Stop);
+            }
+
+            ApplyFilter();
+        }
+
+        // [Лекция 5 — Bridge]: комбинируем выбранную абстракцию отчёта и устройство вывода
+        private void btn_Report_Click(object sender, EventArgs e)
+        {
+            IReportDevice device = comboBoxReportDevice.SelectedIndex == 0
+                ? (IReportDevice)new MessageBoxReportDevice()
+                : new LogListReportDevice(line => LB_Log.Items.Add(line));
+
+            TaskReport report = comboBoxReportFormat.SelectedIndex == 0
+                ? (TaskReport)new ShortTaskReport(device)
+                : new DetailedTaskReport(device);
+
+            report.Render(_repository);
         }
 
         private void comboBoxFilter_SelectedIndexChanged(object sender, EventArgs e)
@@ -143,111 +297,46 @@ namespace TaskManager_Example
             ApplyFilter();
         }
 
-        private void btn_Delete_Click(object sender, EventArgs e)
+        private void comboBoxSort_SelectedIndexChanged(object sender, EventArgs e)
         {
-            TaskItem task = (TaskItem)listBoxTasks.SelectedItem;
-            if (task == null) {
-                MessageBox.Show("Выберите задачу",
-                "Ошибка", MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
-                return;
-            }
-            allTasks.Remove(task);
             ApplyFilter();
-            manager.Send(task, "Удалена");
-            //notify($"Удалена задача: {task.Name} (приоритет {task.Priority})");
         }
 
-        private void btn_Done_Click(object sender, EventArgs e)
+        private void comboBoxTheme_SelectedIndexChanged(object sender, EventArgs e)
         {
-            TaskItem task = (TaskItem)listBoxTasks.SelectedItem;
-            if (task == null)
-            {
-                MessageBox.Show("Выберите задачу",
-                "Ошибка", MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
-                return;
-            }
-            
-            task.ChangeIsDone();
-            ApplyFilter();
-            if (task.IsDone)
-            {
-                manager.Send(task, "Выполнена");
-            }
-            else
-            {
-                manager.Send(task, "Отмечена не выполненой");
-            }
-            //notify($"Выполнена задача: {task.Name} (приоритет {task.Priority})");
+            IUiThemeFactory factory = comboBoxTheme.SelectedIndex == 1
+                ? (IUiThemeFactory)new DarkThemeFactory()
+                : new LightThemeFactory();
+
+            ApplyTheme(factory);
+        }
+
+        private void chbx_AdminMode_CheckedChanged(object sender, EventArgs e)
+        {
+            // [Лекция 3 — Singleton]: меняем глобальное состояние прав доступа для Proxy
+            AppConfig.GetInstance().IsAdminMode = chbx_AdminMode.Checked;
+            lbl_Status.Text = chbx_AdminMode.Checked
+                ? "Режим администратора включён (удаление разрешено)"
+                : "Режим пользователя (удаление заблокировано Proxy)";
         }
 
         private void chbx_Notifycation_CheckedChanged(object sender, EventArgs e)
         {
             if (chbx_Notifycation.Checked)
             {
-                manager.TaskChanged += LogTask;
-                manager.TaskChanged += LogStatus;              
+                _notifier.TaskChanged += LogTask;
+                _notifier.TaskChanged += LogStatus;
             }
             else
             {
-                manager.TaskChanged -= LogTask;
-                manager.TaskChanged -= LogStatus;
+                _notifier.TaskChanged -= LogTask;
+                _notifier.TaskChanged -= LogStatus;
             }
         }
 
         private void Form1_Load(object sender, EventArgs e)
         {
-
+            lbl_Stats.Text = _statsCalculator.BuildStatsText(_repository);
         }
     }
-    public class TaskItem
-    {
-        public string Name { get; set; }
-        public int Priority { get; set; }
-        public bool IsDone { get; set; }
-        public DateTime CreatedAt { get; set; }
-
-        public TaskItem(string name, int priority)
-        {
-            Name = name;
-            Priority = priority;
-            IsDone = false;
-            CreatedAt = DateTime.Now;
-        }
-
-        public override string ToString()
-        {
-            string status = IsDone ? "[V]" : "[ ]";
-            return $"{status} [{Priority}] {Name}";
-        }
-
-        public void ChangeIsDone()
-        {
-            IsDone = !IsDone;
-        }
-    }
-
-    public class TaskEventArgs : EventArgs
-    {
-        public TaskItem task { get; set; }
-        public string action { get; set; }
-
-        public TaskEventArgs(TaskItem task, string action)
-        {
-            this.task = task;
-            this.action = action;
-        }
-
-    }
-    public class TaskManger
-    {
-        public event EventHandler<TaskEventArgs> TaskChanged;
-
-        public void Send(TaskItem task, string action)
-        {
-            TaskChanged?.Invoke(this, new TaskEventArgs(task,action));
-        }
-    }
-
 }
